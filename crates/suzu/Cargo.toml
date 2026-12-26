@@ -8,12 +8,22 @@ suzu-core = { path = "../suzu-core" }
 eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "default_fonts"] }
 egui = "=0.38.1"
 
+[[bin]]
+name = "suzu"
+path = "src/main.rs"
+
+[[bin]]
+name = "suzu-stock-egui"
+path = "src/bin/suzu-stock-egui.rs"
+
 [features]
 default = ["glow"]
 # Glow (OpenGL) is the default renderer: much lighter than wgpu/DX12 for a 2D UI.
 glow = ["eframe/glow"]
 # Alternate renderer, kept for A/B memory comparison: cargo build --no-default-features --features wgpu
 wgpu = ["eframe/wgpu"]
+# Diagnostic variant: glow with vsync on, to A/B against the vsync-off default.
+vsync = []
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["UI_ViewManagement"] }

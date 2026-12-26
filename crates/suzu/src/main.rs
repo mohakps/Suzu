@@ -10,6 +10,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Frame, Margin, Painter, Pos2, Rect, RichText,
     Sense, Stroke, Vec2,
 };
+use std::time::{Duration, Instant};
 use suzu_core::{InstanceManifest, Loader, PluginRef, PluginSource};
 
 const CANVAS: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
@@ -185,6 +186,20 @@ struct SuzuApp {
     selected: usize,
     search: String,
     notice: Option<&'static str>,
+    // Resize throttle + frame instrumentation. eframe repaints
+    // synchronously on every Windows Resized event inside the modal
+    // resize loop, so a drag can demand hundreds of full frames per
+    // second. During a resize we cap full paints to ~30 fps and draw
+    // a simplified frame in between.
+    debug_overlay: bool,
+    frames: u64,
+    simplified_frames: u64,
+    last_frame_start: Instant,
+    last_full_paint: Instant,
+    last_size: Vec2,
+    last_size_change: Instant,
+    worst_interval_ms: f32,
+    worst_ui_ms: f32,
 }
 
 impl SuzuApp {
@@ -206,6 +221,10 @@ impl SuzuApp {
         style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
         style.visuals.widgets.hovered.bg_fill = SELECTED;
         style.visuals.widgets.active.bg_fill = SELECTED;
+        // No shadows anywhere: shadow tessellation is per-frame vertex
+        // work for decoration the locked design does not use.
+        style.visuals.window_shadow = egui::epaint::Shadow::NONE;
+        style.visuals.popup_shadow = egui::epaint::Shadow::NONE;
         style.spacing.item_spacing = Vec2::new(10.0, 10.0);
         style.spacing.button_padding = Vec2::new(12.0, 7.0);
         cc.egui_ctx.set_style_of(egui::Theme::Dark, style);
@@ -229,6 +248,16 @@ impl SuzuApp {
             selected: 0,
             search: String::new(),
             notice: None,
+            // On by default for the prototype; SUZU_DEBUG=0 hides it.
+            debug_overlay: std::env::var("SUZU_DEBUG").map_or(true, |v| v != "0"),
+            frames: 0,
+            simplified_frames: 0,
+            last_frame_start: Instant::now(),
+            last_full_paint: Instant::now(),
+            last_size: Vec2::ZERO,
+            last_size_change: Instant::now(),
+            worst_interval_ms: 0.0,
+            worst_ui_ms: 0.0,
         }
     }
 }
@@ -546,6 +575,45 @@ fn icon_button(
 
 impl eframe::App for SuzuApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let frame_start = Instant::now();
+        let interval_ms =
+            frame_start.duration_since(self.last_frame_start).as_secs_f32() * 1000.0;
+        self.last_frame_start = frame_start;
+        self.frames += 1;
+        if self.frames > 5 {
+            self.worst_interval_ms = self.worst_interval_ms.max(interval_ms);
+        }
+
+        // Resize throttle. Size changing frame to frame means the user
+        // is drag-resizing and eframe is repainting synchronously per
+        // WM_SIZE. Full layout + tessellation at that rate saturates
+        // the GPU and balloons driver allocations (measured: 100% GPU,
+        // RAM 45 MB idle to ~600 MB). Cap full paints to ~30 fps while
+        // resizing; in between draw only flat panel rects. A repaint is
+        // scheduled so the final size always gets a full paint once the
+        // size settles.
+        let size = ui.ctx().content_rect().size();
+        if size != self.last_size {
+            self.last_size = size;
+            self.last_size_change = frame_start;
+        }
+        let resizing = frame_start.duration_since(self.last_size_change)
+            < Duration::from_millis(120);
+        let since_full = frame_start.duration_since(self.last_full_paint);
+        if resizing && since_full < Duration::from_millis(33) {
+            self.simplified_frames += 1;
+            self.paint_simplified(ui);
+            ui.ctx()
+                .request_repaint_after(Duration::from_millis(33) - since_full);
+            self.finish_frame(ui, frame_start, interval_ms, true);
+            return;
+        }
+        self.last_full_paint = frame_start;
+        if resizing {
+            // Guarantee one more full paint after the drag settles.
+            ui.ctx().request_repaint_after(Duration::from_millis(130));
+        }
+
         // Left rail
         egui::Panel::left("rail")
             .exact_size(208.0)
@@ -622,6 +690,74 @@ impl eframe::App for SuzuApp {
                     "Root folder, Java and accent settings land in a later gate.",
                 ),
             });
+        self.finish_frame(ui, frame_start, interval_ms, false);
+    }
+}
+
+impl SuzuApp {
+    /// Flat panel rects only: no text layout, no icons, no artwork,
+    /// no scroll area. Keeps the window's shape readable mid-drag at
+    /// near-zero tessellation cost.
+    fn paint_simplified(&self, ui: &egui::Ui) {
+        let rect = ui.ctx().content_rect();
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::ZERO, CANVAS);
+        let rail = Rect::from_min_size(rect.min, Vec2::new(208.0, rect.height()));
+        painter.rect_filled(rail, CornerRadius::ZERO, SIDEBAR);
+        if self.page == Page::Instances {
+            let detail = Rect::from_min_size(
+                Pos2::new(rect.max.x - 300.0, rect.min.y),
+                Vec2::new(300.0, rect.height()),
+            );
+            painter.rect_filled(detail, CornerRadius::ZERO, PANEL);
+        }
+    }
+
+    fn finish_frame(
+        &mut self,
+        ui: &egui::Ui,
+        frame_start: Instant,
+        interval_ms: f32,
+        simplified: bool,
+    ) {
+        let ui_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+        if self.frames > 5 {
+            self.worst_ui_ms = self.worst_ui_ms.max(ui_ms);
+        }
+        if !self.debug_overlay {
+            return;
+        }
+        let ctx = ui.ctx();
+        let size = ctx.content_rect().size();
+        let ppp = ctx.pixels_per_point();
+        let text = format!(
+            "frames {} ({} simple)  interval {:.1} ms  worst {:.1} ms  ui {:.2} ms  worst ui {:.2} ms\n{:.0}x{:.0} pt  ppp {:.2}  physical {:.0}x{:.0}  {}  vsync {}",
+            self.frames,
+            self.simplified_frames,
+            interval_ms,
+            self.worst_interval_ms,
+            ui_ms,
+            self.worst_ui_ms,
+            size.x,
+            size.y,
+            ppp,
+            size.x * ppp,
+            size.y * ppp,
+            if simplified { "SIMPLE" } else { "FULL" },
+            if cfg!(feature = "vsync") { "on" } else { "off" },
+        );
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("suzu-debug-overlay"),
+        ));
+        let rect = ctx.content_rect();
+        painter.text(
+            Pos2::new(rect.min.x + 10.0, rect.max.y - 10.0),
+            Align2::LEFT_BOTTOM,
+            text,
+            FontId::monospace(11.0),
+            Color32::from_rgb(0x8f, 0xd6, 0x8f),
+        );
     }
 }
 
@@ -948,17 +1084,20 @@ fn main() -> eframe::Result<()> {
         // the eframe defaults; pinned explicitly so a default change
         // cannot silently add framebuffer cost.
         multisampling: 0,
+        persist_window: false,
         depth_buffer: 0,
         stencil_buffer: 0,
         #[cfg(feature = "glow")]
         glow_options: eframe::egui_glow::GlowConfiguration {
-            // Vsync off. With vsync on, glow uses a blocking swap
-            // (SwapInterval::Wait); on Windows that stalls the modal
-            // resize loop, which was the reported resize hang. Suzu only
-            // repaints on input (no continuous repaint), so vsync off
-            // costs nothing at idle. Tradeoff: possible tearing while
-            // scrolling or drag-resizing, instead of hangs.
-            vsync: false,
+            // Vsync off by default. With vsync on, glow uses a blocking
+            // swap (SwapInterval::Wait); on Windows that stalls the
+            // modal resize loop. But vsync off alone made resize worse:
+            // eframe repaints synchronously per WM_SIZE, unbounded, so
+            // the GPU saturated and driver allocations ballooned. The
+            // resize throttle in ui() is the actual mitigation; the
+            // `vsync` cargo feature builds a vsync-on variant to A/B
+            // whether pacing swaps at the display rate helps further.
+            vsync: cfg!(feature = "vsync"),
             ..Default::default()
         },
         #[cfg(feature = "wgpu")]

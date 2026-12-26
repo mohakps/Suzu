@@ -5,7 +5,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !define APPNAME "Suzu"
-!define VERSION "0.1.1-prototype"
+!define VERSION "0.1.2-prototype"
 !define PUBLISHER "mohakps"
 !ifndef SUZU_EXE
   !define SUZU_EXE "..\target\x86_64-pc-windows-msvc\release\suzu.exe"
@@ -18,7 +18,7 @@ InstallDirRegKey HKCU "Software\Suzu" "InstallDir"
 ShowInstDetails show
 ShowUninstDetails show
 
-VIProductVersion "0.1.1.0"
+VIProductVersion "0.1.2.0"
 VIAddVersionKey "ProductName" "${APPNAME}"
 VIAddVersionKey "FileDescription" "Suzu installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
