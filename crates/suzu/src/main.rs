@@ -935,7 +935,10 @@ fn main() -> eframe::Result<()> {
             .with_title("Suzu")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 560.0]),
+        #[cfg(feature = "wgpu")]
         renderer: eframe::Renderer::Wgpu,
+        #[cfg(not(feature = "wgpu"))]
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
     eframe::run_native(
