@@ -2,3 +2,7 @@
 *.exe
 .DS_Store
 *.zip
+*.msi
+*.wixobj
+*.wixpdb
+installer/.msi-build/

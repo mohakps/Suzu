@@ -1,11 +1,11 @@
 ; Suzu per-user installer. No admin rights required.
-; Build: makensis -DSUZU_EXE=..\suzu-glow.exe suzu.nsi
+; Build: makensis -DSUZU_EXE=..\target\x86_64-pc-windows-msvc\release\suzu.exe suzu.nsi
 Unicode True
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !define APPNAME "Suzu"
-!define VERSION "0.1.2-prototype"
+!define VERSION "0.1.3-prototype"
 !define PUBLISHER "mohakps"
 !ifndef SUZU_EXE
   !define SUZU_EXE "..\target\x86_64-pc-windows-msvc\release\suzu.exe"
@@ -18,7 +18,7 @@ InstallDirRegKey HKCU "Software\Suzu" "InstallDir"
 ShowInstDetails show
 ShowUninstDetails show
 
-VIProductVersion "0.1.2.0"
+VIProductVersion "0.1.3.0"
 VIAddVersionKey "ProductName" "${APPNAME}"
 VIAddVersionKey "FileDescription" "Suzu installer"
 VIAddVersionKey "FileVersion" "${VERSION}"

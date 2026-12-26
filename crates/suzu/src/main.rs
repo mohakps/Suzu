@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Frame, Margin, Painter, Pos2, Rect, RichText,
     Sense, Stroke, Vec2,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use suzu_core::{InstanceManifest, Loader, PluginRef, PluginSource};
 
 const CANVAS: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
@@ -186,24 +186,17 @@ struct SuzuApp {
     selected: usize,
     search: String,
     notice: Option<&'static str>,
-    // Resize throttle + frame instrumentation. eframe repaints
-    // synchronously on every Windows Resized event inside the modal
-    // resize loop, so a drag can demand hundreds of full frames per
-    // second. During a resize we cap full paints to ~30 fps and draw
-    // a simplified frame in between.
+    // Frame instrumentation, shown only with SUZU_DEBUG=1.
+    renderer_label: &'static str,
     debug_overlay: bool,
     frames: u64,
-    simplified_frames: u64,
     last_frame_start: Instant,
-    last_full_paint: Instant,
-    last_size: Vec2,
-    last_size_change: Instant,
     worst_interval_ms: f32,
     worst_ui_ms: f32,
 }
 
 impl SuzuApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, renderer_label: &'static str) -> Self {
         let accent = system_accent();
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         let mut style = (*cc.egui_ctx.style_of(egui::Theme::Dark)).clone();
@@ -248,14 +241,10 @@ impl SuzuApp {
             selected: 0,
             search: String::new(),
             notice: None,
-            // On by default for the prototype; SUZU_DEBUG=0 hides it.
-            debug_overlay: std::env::var("SUZU_DEBUG").map_or(true, |v| v != "0"),
+            renderer_label,
+            debug_overlay: std::env::var("SUZU_DEBUG").map_or(false, |v| v == "1"),
             frames: 0,
-            simplified_frames: 0,
             last_frame_start: Instant::now(),
-            last_full_paint: Instant::now(),
-            last_size: Vec2::ZERO,
-            last_size_change: Instant::now(),
             worst_interval_ms: 0.0,
             worst_ui_ms: 0.0,
         }
@@ -584,36 +573,6 @@ impl eframe::App for SuzuApp {
             self.worst_interval_ms = self.worst_interval_ms.max(interval_ms);
         }
 
-        // Resize throttle. Size changing frame to frame means the user
-        // is drag-resizing and eframe is repainting synchronously per
-        // WM_SIZE. Full layout + tessellation at that rate saturates
-        // the GPU and balloons driver allocations (measured: 100% GPU,
-        // RAM 45 MB idle to ~600 MB). Cap full paints to ~30 fps while
-        // resizing; in between draw only flat panel rects. A repaint is
-        // scheduled so the final size always gets a full paint once the
-        // size settles.
-        let size = ui.ctx().content_rect().size();
-        if size != self.last_size {
-            self.last_size = size;
-            self.last_size_change = frame_start;
-        }
-        let resizing = frame_start.duration_since(self.last_size_change)
-            < Duration::from_millis(120);
-        let since_full = frame_start.duration_since(self.last_full_paint);
-        if resizing && since_full < Duration::from_millis(33) {
-            self.simplified_frames += 1;
-            self.paint_simplified(ui);
-            ui.ctx()
-                .request_repaint_after(Duration::from_millis(33) - since_full);
-            self.finish_frame(ui, frame_start, interval_ms, true);
-            return;
-        }
-        self.last_full_paint = frame_start;
-        if resizing {
-            // Guarantee one more full paint after the drag settles.
-            ui.ctx().request_repaint_after(Duration::from_millis(130));
-        }
-
         // Left rail
         egui::Panel::left("rail")
             .exact_size(208.0)
@@ -690,36 +649,12 @@ impl eframe::App for SuzuApp {
                     "Root folder, Java and accent settings land in a later gate.",
                 ),
             });
-        self.finish_frame(ui, frame_start, interval_ms, false);
+        self.finish_frame(ui, frame_start, interval_ms);
     }
 }
 
 impl SuzuApp {
-    /// Flat panel rects only: no text layout, no icons, no artwork,
-    /// no scroll area. Keeps the window's shape readable mid-drag at
-    /// near-zero tessellation cost.
-    fn paint_simplified(&self, ui: &egui::Ui) {
-        let rect = ui.ctx().content_rect();
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::ZERO, CANVAS);
-        let rail = Rect::from_min_size(rect.min, Vec2::new(208.0, rect.height()));
-        painter.rect_filled(rail, CornerRadius::ZERO, SIDEBAR);
-        if self.page == Page::Instances {
-            let detail = Rect::from_min_size(
-                Pos2::new(rect.max.x - 300.0, rect.min.y),
-                Vec2::new(300.0, rect.height()),
-            );
-            painter.rect_filled(detail, CornerRadius::ZERO, PANEL);
-        }
-    }
-
-    fn finish_frame(
-        &mut self,
-        ui: &egui::Ui,
-        frame_start: Instant,
-        interval_ms: f32,
-        simplified: bool,
-    ) {
+    fn finish_frame(&mut self, ui: &egui::Ui, frame_start: Instant, interval_ms: f32) {
         let ui_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
         if self.frames > 5 {
             self.worst_ui_ms = self.worst_ui_ms.max(ui_ms);
@@ -731,9 +666,9 @@ impl SuzuApp {
         let size = ctx.content_rect().size();
         let ppp = ctx.pixels_per_point();
         let text = format!(
-            "frames {} ({} simple)  interval {:.1} ms  worst {:.1} ms  ui {:.2} ms  worst ui {:.2} ms\n{:.0}x{:.0} pt  ppp {:.2}  physical {:.0}x{:.0}  {}  vsync {}",
+            "{}  frames {}  interval {:.1} ms  worst {:.1} ms  ui {:.2} ms  worst ui {:.2} ms\n{:.0}x{:.0} pt  ppp {:.2}  physical {:.0}x{:.0}",
+            self.renderer_label,
             self.frames,
-            self.simplified_frames,
             interval_ms,
             self.worst_interval_ms,
             ui_ms,
@@ -743,8 +678,6 @@ impl SuzuApp {
             ppp,
             size.x * ppp,
             size.y * ppp,
-            if simplified { "SIMPLE" } else { "FULL" },
-            if cfg!(feature = "vsync") { "on" } else { "off" },
         );
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -1074,8 +1007,115 @@ impl SuzuApp {
     }
 }
 
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
+/// Renderer selection.
+///
+/// Measured on the test laptop (Intel Arc, 2.8K fractional scaling):
+/// every glow/OpenGL variant lagged intermittently on drag-resize with
+/// RAM/GPU spikes, as did wgpu DX12 AutoVsync. The two smooth paths
+/// were wgpu Vulkan (75 MB idle, stock minimal) and wgpu DX12 with
+/// Mailbox present mode (125 MB). So: Vulkan first, DX12 Mailbox as
+/// fallback for machines without a usable Vulkan adapter, glow only
+/// when compiled in for development and explicitly requested.
+///
+/// Override with SUZU_RENDERER=vulkan|dx12|glow|auto (default auto).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RendererChoice {
+    Vulkan,
+    Dx12,
+    Glow,
+}
+
+impl RendererChoice {
+    fn label(self) -> &'static str {
+        match self {
+            RendererChoice::Vulkan => "wgpu Vulkan",
+            RendererChoice::Dx12 => "wgpu DX12 Mailbox",
+            RendererChoice::Glow => "glow",
+        }
+    }
+
+    fn available(self) -> bool {
+        match self {
+            RendererChoice::Vulkan | RendererChoice::Dx12 => cfg!(feature = "wgpu"),
+            RendererChoice::Glow => cfg!(feature = "glow"),
+        }
+    }
+}
+
+fn env_choice() -> Option<RendererChoice> {
+    match std::env::var("SUZU_RENDERER").ok()?.to_lowercase().as_str() {
+        "vulkan" => Some(RendererChoice::Vulkan),
+        "dx12" => Some(RendererChoice::Dx12),
+        "glow" => Some(RendererChoice::Glow),
+        "auto" => None,
+        other => {
+            eprintln!("suzu: unknown SUZU_RENDERER={other:?}, using auto");
+            None
+        }
+    }
+}
+
+/// Ordered candidates to try. An explicit env choice is tried first,
+/// then the automatic chain fills in behind it so a bad override still
+/// opens a window instead of exiting.
+fn candidates() -> Vec<RendererChoice> {
+    let mut list: Vec<RendererChoice> = Vec::new();
+    if let Some(choice) = env_choice() {
+        if choice.available() {
+            list.push(choice);
+        } else {
+            eprintln!(
+                "suzu: SUZU_RENDERER={} is not compiled into this build, using auto",
+                choice.label()
+            );
+        }
+    }
+    if list.is_empty() {
+        // Auto: Vulkan only if a real (non-software) adapter answers.
+        #[cfg(feature = "wgpu")]
+        if vulkan_adapter_available() {
+            list.push(RendererChoice::Vulkan);
+        }
+        #[cfg(feature = "wgpu")]
+        list.push(RendererChoice::Dx12);
+        #[cfg(feature = "glow")]
+        list.push(RendererChoice::Glow);
+    } else {
+        for fallback in [
+            RendererChoice::Vulkan,
+            RendererChoice::Dx12,
+            RendererChoice::Glow,
+        ] {
+            if fallback.available() && !list.contains(&fallback) {
+                list.push(fallback);
+            }
+        }
+    }
+    list
+}
+
+/// Probe for a usable Vulkan adapter before opening a window, so
+/// machines without Vulkan go straight to DX12 Mailbox instead of
+/// failing inside eframe and needing a second event loop. Software
+/// adapters (lavapipe/SwiftShader) count as unavailable: DX12 Mailbox
+/// is the better path there.
+#[cfg(feature = "wgpu")]
+fn vulkan_adapter_available() -> bool {
+    use eframe::wgpu;
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(descriptor);
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    adapters.iter().any(|adapter| {
+        let info = adapter.get_info();
+        info.backend == wgpu::Backend::Vulkan
+            && info.device_type != wgpu::DeviceType::Cpu
+            && adapter.limits().max_texture_dimension_2d >= 8192
+    })
+}
+
+fn native_options(choice: RendererChoice) -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Suzu")
             .with_inner_size([1280.0, 800.0])
@@ -1089,50 +1129,41 @@ fn main() -> eframe::Result<()> {
         stencil_buffer: 0,
         #[cfg(feature = "glow")]
         glow_options: eframe::egui_glow::GlowConfiguration {
-            // Vsync off by default. With vsync on, glow uses a blocking
-            // swap (SwapInterval::Wait); on Windows that stalls the
-            // modal resize loop. But vsync off alone made resize worse:
-            // eframe repaints synchronously per WM_SIZE, unbounded, so
-            // the GPU saturated and driver allocations ballooned. The
-            // resize throttle in ui() is the actual mitigation; the
-            // `vsync` cargo feature builds a vsync-on variant to A/B
-            // whether pacing swaps at the display rate helps further.
             vsync: cfg!(feature = "vsync"),
             ..Default::default()
         },
         #[cfg(feature = "wgpu")]
-        wgpu_options: low_memory_wgpu_options(),
-        #[cfg(feature = "wgpu")]
-        renderer: eframe::Renderer::Wgpu,
-        #[cfg(not(feature = "wgpu"))]
-        renderer: eframe::Renderer::Glow,
+        wgpu_options: wgpu_options(choice),
+        renderer: match choice {
+            #[cfg(feature = "wgpu")]
+            RendererChoice::Vulkan | RendererChoice::Dx12 => eframe::Renderer::Wgpu,
+            #[cfg(feature = "glow")]
+            RendererChoice::Glow => eframe::Renderer::Glow,
+            // Unreachable: candidates() only yields compiled-in choices.
+            #[allow(unreachable_patterns)]
+            _ => eframe::Renderer::default(),
+        },
         ..Default::default()
-    };
-    eframe::run_native(
-        "Suzu",
-        options,
-        Box::new(|cc| Ok(Box::new(SuzuApp::new(cc)))),
-    )
+    }
 }
 
-/// Low-memory wgpu setup, kept as a fallback renderer experiment.
-/// The stock setup enumerated every backend (DX12 + Vulkan + GL),
-/// preferred a high-performance adapter and used performance memory
-/// hints, which measured 275 MB on the test laptop vs glow's 45 MB.
-/// Here: DX12 only on Windows, low-power adapter, memory-usage hints,
-/// downlevel limits, one queued frame. Whether that closes the gap is
-/// what the A/B build measures; glow remains the shipped renderer.
+/// The exact wgpu configuration of the smooth diagnostic variants:
+/// low-power adapter, memory-usage hints, downlevel limits with 8192
+/// max texture, one queued frame. Vulkan pairs with AutoVsync, DX12
+/// with Mailbox; those present modes are what measured smooth.
 #[cfg(feature = "wgpu")]
-fn low_memory_wgpu_options() -> eframe::WgpuConfiguration {
+fn wgpu_options(choice: RendererChoice) -> eframe::WgpuConfiguration {
     use eframe::egui_wgpu::{SurfaceConfig, WgpuSetup, WgpuSetupCreateNew};
     use eframe::wgpu;
+    let (backends, present_mode) = match choice {
+        RendererChoice::Dx12 => (wgpu::Backends::DX12, wgpu::PresentMode::Mailbox),
+        // Vulkan on Windows; PRIMARY elsewhere so Linux dev builds work.
+        _ if cfg!(windows) => (wgpu::Backends::VULKAN, wgpu::PresentMode::AutoVsync),
+        _ => (wgpu::Backends::PRIMARY, wgpu::PresentMode::AutoVsync),
+    };
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     setup.power_preference = wgpu::PowerPreference::LowPower;
-    setup.instance_descriptor.backends = if cfg!(windows) {
-        wgpu::Backends::DX12
-    } else {
-        wgpu::Backends::PRIMARY
-    };
+    setup.instance_descriptor.backends = backends;
     setup.device_descriptor = std::sync::Arc::new(|_adapter| wgpu::DeviceDescriptor {
         label: Some("suzu wgpu device"),
         required_limits: wgpu::Limits {
@@ -1144,10 +1175,31 @@ fn low_memory_wgpu_options() -> eframe::WgpuConfiguration {
     });
     eframe::WgpuConfiguration {
         surface: SurfaceConfig {
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode,
             desired_maximum_frame_latency: Some(1),
         },
         wgpu_setup: WgpuSetup::CreateNew(setup),
         ..Default::default()
     }
+}
+
+fn main() -> eframe::Result<()> {
+    let mut last_error = None;
+    for choice in candidates() {
+        let label = choice.label();
+        match eframe::run_native(
+            "Suzu",
+            native_options(choice),
+            Box::new(move |cc| Ok(Box::new(SuzuApp::new(cc, label)))),
+        ) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                // Graphics setup failed before a window stuck; try the
+                // next candidate (Vulkan -> DX12 Mailbox -> glow).
+                eprintln!("suzu: {label} failed to start: {error}");
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.expect("at least one renderer candidate"))
 }

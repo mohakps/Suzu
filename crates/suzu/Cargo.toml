@@ -7,6 +7,8 @@ version.workspace = true
 suzu-core = { path = "../suzu-core" }
 eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "default_fonts"] }
 egui = "=0.38.1"
+# Blocks on the wgpu adapter probe used for renderer fallback.
+pollster = { version = "1", optional = true }
 
 [[bin]]
 name = "suzu"
@@ -15,14 +17,20 @@ path = "src/main.rs"
 [[bin]]
 name = "suzu-stock-egui"
 path = "src/bin/suzu-stock-egui.rs"
+required-features = ["glow"]
 
 [features]
-default = ["glow"]
-# Glow (OpenGL) is the default renderer: much lighter than wgpu/DX12 for a 2D UI.
+# Shipped renderer: wgpu on the Vulkan backend. Measured on the test
+# laptop: smooth drag-resize at 75 MB idle (stock minimal), where every
+# glow/OpenGL variant lagged intermittently with RAM/GPU spikes.
+# DX12 with Mailbox present mode is the runtime fallback (125 MB).
+default = ["wgpu"]
+wgpu = ["eframe/wgpu", "dep:pollster"]
+# Glow (OpenGL) kept for development comparison only, not shipped:
+# cargo build --no-default-features --features glow
+# With both features compiled, SUZU_RENDERER=glow selects it at runtime.
 glow = ["eframe/glow"]
-# Alternate renderer, kept for A/B memory comparison: cargo build --no-default-features --features wgpu
-wgpu = ["eframe/wgpu"]
-# Diagnostic variant: glow with vsync on, to A/B against the vsync-off default.
+# Diagnostic variant: glow with vsync on, to A/B against vsync off.
 vsync = []
 
 [target.'cfg(windows)'.dependencies]

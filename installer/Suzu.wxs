@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Suzu MSI installer: standard Windows Installer wizard (WixUI_InstallDir),
+  per-user install to LocalAppData Programs Suzu, no admin rights.
+
+  Build on Windows with WiX v3 candle/light (ext WixUIExtension), or on
+  Linux with installer/build-msi.py (wixl core plus WixUI tables).
+
+  UpgradeCode is permanent: never change it, MajorUpgrade relies on it.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <?ifndef SuzuExe?>
+    <?define SuzuExe = "..\target\x86_64-pc-windows-msvc\release\suzu.exe"?>
+  <?endif?>
+
+  <Product Id="*"
+           Name="Suzu"
+           Language="1033"
+           Version="0.1.3"
+           Manufacturer="mohakps"
+           UpgradeCode="d141955b-6fa9-41f8-b413-c31c1b3915c1">
+
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             InstallPrivileges="limited"
+             Description="Suzu Minecraft server manager"
+             Manufacturer="mohakps" />
+
+    <!--
+  Suzu MSI installer: standard Windows Installer wizard (WixUI_InstallDir),
+  per-user install to LocalAppData Programs Suzu, no admin rights.
+
+  Build on Windows with WiX v3 candle/light (ext WixUIExtension), or on
+  Linux with installer/build-msi.py (wixl core plus WixUI tables).
+
+  UpgradeCode is permanent: never change it, MajorUpgrade relies on it.
+-->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Suzu is already installed. Uninstall it first if you really want this older version."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!--
+  Suzu MSI installer: standard Windows Installer wizard (WixUI_InstallDir),
+  per-user install to LocalAppData Programs Suzu, no admin rights.
+
+  Build on Windows with WiX v3 candle/light (ext WixUIExtension), or on
+  Linux with installer/build-msi.py (wixl core plus WixUI tables).
+
+  UpgradeCode is permanent: never change it, MajorUpgrade relies on it.
+-->
+    <UIRef Id="WixUI_InstallDir" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/mohakps/Suzu" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/mohakps/Suzu" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="Suzu" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="SuzuMenuFolder" Name="Suzu" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="SuzuExe" Guid="b6b60479-5fd7-472a-9f22-fa7f93a7321d">
+        <File Id="SuzuExeFile" Source="$(var.SuzuExe)" Name="Suzu.exe" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="SuzuMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="29f713a5-13ca-4946-847f-ac8ae9e195b9">
+        <Shortcut Id="SuzuShortcut"
+                  Name="Suzu"
+                  Description="Minecraft server manager"
+                  Target="[INSTALLFOLDER]Suzu.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveSuzuMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Suzu" Name="Installed"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="Suzu" Level="1">
+      <ComponentRef Id="SuzuExe" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+  </Product>
+</Wix>
