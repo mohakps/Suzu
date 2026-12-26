@@ -1,0 +1,9 @@
+[package]
+name = "suzu-diag"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow", "wgpu"] }
+egui = "=0.38.1"

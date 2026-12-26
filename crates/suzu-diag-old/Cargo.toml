@@ -1,0 +1,15 @@
+[package]
+name = "suzu-diag-old"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+# Pins the egui/eframe version ytm-rs (Aeri) ships, to test whether the
+# intermittent Windows resize lag is a 0.38 regression.
+[dependencies]
+eframe = { version = "=0.37.0", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+egui = "=0.37.0"
+
+[[bin]]
+name = "suzu-stock-egui-old"
+path = "src/main.rs"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/suzu-core", "crates/suzu"]
+members = ["crates/suzu-core", "crates/suzu", "crates/suzu-diag", "crates/suzu-diag-old"]
 
 [workspace.package]
 edition = "2021"
