@@ -179,6 +179,7 @@ fn sample_instances() -> Vec<SampleInstance> {
 
 struct SuzuApp {
     accent: Color32,
+    artwork: Vec<egui::TextureHandle>,
     page: Page,
     instances: Vec<SampleInstance>,
     selected: usize,
@@ -208,8 +209,21 @@ impl SuzuApp {
         style.spacing.item_spacing = Vec2::new(10.0, 10.0);
         style.spacing.button_padding = Vec2::new(12.0, 7.0);
         cc.egui_ctx.set_style_of(egui::Theme::Dark, style);
+        // Scene artwork is rasterized once per palette and cached as a
+        // texture. Repainting vector shapes every frame made resize drags
+        // redo tessellation for every tile on every size event.
+        let artwork = (0..PALETTES.len())
+            .map(|palette| {
+                cc.egui_ctx.load_texture(
+                    format!("artwork-{palette}"),
+                    rasterize_artwork(palette, 512, 256),
+                    egui::TextureOptions::LINEAR,
+                )
+            })
+            .collect();
         Self {
             accent,
+            artwork,
             page: Page::Instances,
             instances: sample_instances(),
             selected: 0,
@@ -401,102 +415,97 @@ fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 }
 
 /// Procedural blocky landscape. Artwork carries the colour, UI stays grey.
-fn draw_artwork(painter: &Painter, rect: Rect, palette: usize) {
-    // sky, far ridge, near ridge, ground, sun
-    let palettes: [(Color32, Color32, Color32, Color32, Color32); 5] = [
-        (
-            rgb(0x87, 0xb5, 0xd6),
-            rgb(0x5d, 0x8a, 0x66),
-            rgb(0x3e, 0x6b, 0x46),
-            rgb(0x2e, 0x52, 0x34),
-            rgb(0xf5, 0xd7, 0x6e),
-        ),
-        (
-            rgb(0xd9, 0x9a, 0x6c),
-            rgb(0x8a, 0x5a, 0x44),
-            rgb(0x63, 0x3f, 0x30),
-            rgb(0x47, 0x2c, 0x22),
-            rgb(0xff, 0xe3, 0xa3),
-        ),
-        (
-            rgb(0x7f, 0xc8, 0xbc),
-            rgb(0x4e, 0x8f, 0x7a),
-            rgb(0x35, 0x6b, 0x57),
-            rgb(0x26, 0x4f, 0x40),
-            rgb(0xf2, 0xf0, 0xc9),
-        ),
-        (
-            rgb(0x9a, 0xb8, 0xe0),
-            rgb(0x6a, 0x7f, 0xa8),
-            rgb(0x4a, 0x5d, 0x82),
-            rgb(0x36, 0x46, 0x63),
-            rgb(0xff, 0xf3, 0xb0),
-        ),
-        (
-            rgb(0x3a, 0x3f, 0x5e),
-            rgb(0x2c, 0x30, 0x4a),
-            rgb(0x20, 0x24, 0x38),
-            rgb(0x16, 0x19, 0x2a),
-            rgb(0xe8, 0xe6, 0xd5),
-        ),
-    ];
-    let (sky, far, near, ground, sun) = palettes[palette % palettes.len()];
-    let painter = painter.with_clip_rect(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, sky);
-    let w = rect.width();
-    let h = rect.height();
-    let at = |fx: f32, fy: f32| Pos2::new(rect.min.x + fx * w, rect.min.y + fy * h);
-    painter.circle_filled(at(0.78, 0.30), h * 0.13, sun);
-    let ridge = |pts: &[(f32, f32)], color: Color32| {
-        let mut points: Vec<Pos2> = pts.iter().map(|&(x, y)| at(x, y)).collect();
-        points.push(at(1.0, 1.0));
-        points.push(at(0.0, 1.0));
-        painter.add(egui::epaint::PathShape::convex_polygon(
-            points,
-            color,
-            Stroke::NONE,
-        ));
-    };
-    ridge(
-        &[
-            (0.0, 0.62),
-            (0.22, 0.38),
-            (0.45, 0.58),
-            (0.66, 0.34),
-            (0.85, 0.55),
-            (1.0, 0.45),
-        ],
-        far,
-    );
-    ridge(
-        &[
-            (0.0, 0.82),
-            (0.28, 0.60),
-            (0.52, 0.80),
-            (0.74, 0.58),
-            (1.0, 0.78),
-        ],
-        near,
-    );
-    painter.rect_filled(
-        Rect::from_min_max(at(0.0, 0.86), at(1.0, 1.0)),
-        CornerRadius::ZERO,
-        ground,
-    );
-    // blocky trees
-    for (fx, fy, size) in [
-        (0.14, 0.80, 0.10),
-        (0.30, 0.86, 0.08),
-        (0.62, 0.82, 0.11),
-        (0.88, 0.84, 0.09),
-    ] {
-        let trunk = Rect::from_min_size(at(fx, fy), Vec2::new(w * 0.018, h * size * 0.5));
-        painter.rect_filled(trunk, CornerRadius::ZERO, ground);
-        let canopy = Rect::from_center_size(
-            at(fx + 0.009, fy - size * 0.35),
-            Vec2::new(w * size * 0.55, h * size * 0.8),
+/// Palettes: sky, far ridge, near ridge, ground, sun.
+const PALETTES: [[(u8, u8, u8); 5]; 5] = [
+    [(0x87,0xb5,0xd6),(0x5d,0x8a,0x66),(0x3e,0x6b,0x46),(0x2e,0x52,0x34),(0xf5,0xd7,0x6e)],
+    [(0xd9,0x9a,0x6c),(0x8a,0x5a,0x44),(0x63,0x3f,0x30),(0x47,0x2c,0x22),(0xff,0xe3,0xa3)],
+    [(0x7f,0xc8,0xbc),(0x4e,0x8f,0x7a),(0x35,0x6b,0x57),(0x26,0x4f,0x40),(0xf2,0xf0,0xc9)],
+    [(0x9a,0xb8,0xe0),(0x6a,0x7f,0xa8),(0x4a,0x5d,0x82),(0x36,0x46,0x63),(0xff,0xf3,0xb0)],
+    [(0x3a,0x3f,0x5e),(0x2c,0x30,0x4a),(0x20,0x24,0x38),(0x16,0x19,0x2a),(0xe8,0xe6,0xd5)],
+];
+
+const FAR_RIDGE: [(f32, f32); 6] = [
+    (0.0, 0.62), (0.22, 0.38), (0.45, 0.58),
+    (0.66, 0.34), (0.85, 0.55), (1.0, 0.45),
+];
+const NEAR_RIDGE: [(f32, f32); 5] = [
+    (0.0, 0.82), (0.28, 0.60), (0.52, 0.80), (0.74, 0.58), (1.0, 0.78),
+];
+/// (x, y, size) fractions, as in the original vector artwork.
+const TREES: [(f32, f32, f32); 4] = [
+    (0.14, 0.80, 0.10),
+    (0.30, 0.86, 0.08),
+    (0.62, 0.82, 0.11),
+    (0.88, 0.84, 0.09),
+];
+
+/// Height of a ridge's top edge at fraction `fx` (piecewise linear).
+fn ridge_top(ridge: &[(f32, f32)], fx: f32) -> f32 {
+    for pair in ridge.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        if fx <= x1 {
+            let t = if x1 > x0 { (fx - x0) / (x1 - x0) } else { 0.0 };
+            return y0 + t * (y1 - y0);
+        }
+    }
+    ridge[ridge.len() - 1].1
+}
+
+/// Rasterize one palette's scene once, at startup. The result is uploaded
+/// as a texture and scaled by the GPU, so resize frames only draw quads.
+fn rasterize_artwork(palette: usize, width: usize, height: usize) -> egui::ColorImage {
+    let [sky, far, near, ground, sun] = PALETTES[palette % PALETTES.len()];
+    let mut pixels = vec![Color32::TRANSPARENT; width * height];
+    for y in 0..height {
+        let fy = (y as f32 + 0.5) / height as f32;
+        for x in 0..width {
+            let fx = (x as f32 + 0.5) / width as f32;
+            let mut color = sky;
+            // Sun: centre (0.78, 0.30), radius 0.13 of height.
+            let dx = (fx - 0.78) * width as f32;
+            let dy = (fy - 0.30) * height as f32;
+            let r = 0.13 * height as f32;
+            if dx * dx + dy * dy <= r * r {
+                color = sun;
+            }
+            if fy >= ridge_top(&FAR_RIDGE, fx) {
+                color = far;
+            }
+            if fy >= ridge_top(&NEAR_RIDGE, fx) {
+                color = near;
+            }
+            if fy >= 0.86 {
+                color = ground;
+            }
+            for (tx, ty, size) in TREES {
+                // Trunk, then canopy over it.
+                if (tx..tx + 0.018).contains(&fx) && (ty..ty + size * 0.5).contains(&fy) {
+                    color = ground;
+                }
+                let canopy_cx = tx + 0.009;
+                let canopy_cy = ty - size * 0.35;
+                if (fx - canopy_cx).abs() <= size * 0.275
+                    && (fy - canopy_cy).abs() <= size * 0.4
+                {
+                    color = near;
+                }
+            }
+            pixels[y * width + x] = rgb(color.0, color.1, color.2);
+        }
+    }
+    egui::ColorImage::new([width, height], pixels)
+}
+
+impl SuzuApp {
+    fn draw_artwork(&self, painter: &Painter, rect: Rect, palette: usize) {
+        let texture = &self.artwork[palette % self.artwork.len()];
+        painter.image(
+            texture.id(),
+            rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
         );
-        painter.rect_filled(canopy, CornerRadius::ZERO, near);
     }
 }
 
@@ -743,7 +752,7 @@ impl SuzuApp {
             rect.min + Vec2::new(8.0, 8.0),
             Vec2::new(width - 16.0, width * 0.52 - 8.0),
         );
-        draw_artwork(painter, art, instance.palette);
+        self.draw_artwork(painter, art, instance.palette);
         if instance.running {
             let badge = Rect::from_center_size(
                 Pos2::new(art.min.x + 20.0, art.min.y + 20.0),
@@ -792,7 +801,7 @@ impl SuzuApp {
         let idx = self.selected.min(self.instances.len() - 1);
         let instance = &self.instances[idx];
         let art = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 118.0));
-        draw_artwork(ui.painter(), art, instance.palette);
+        self.draw_artwork(ui.painter(), art, instance.palette);
         if instance.running {
             let badge = Rect::from_center_size(
                 Pos2::new(art.min.x + 20.0, art.min.y + 20.0),
@@ -935,6 +944,25 @@ fn main() -> eframe::Result<()> {
             .with_title("Suzu")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 560.0]),
+        // 2D UI needs no MSAA, depth or stencil buffers. These are also
+        // the eframe defaults; pinned explicitly so a default change
+        // cannot silently add framebuffer cost.
+        multisampling: 0,
+        depth_buffer: 0,
+        stencil_buffer: 0,
+        #[cfg(feature = "glow")]
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            // Vsync off. With vsync on, glow uses a blocking swap
+            // (SwapInterval::Wait); on Windows that stalls the modal
+            // resize loop, which was the reported resize hang. Suzu only
+            // repaints on input (no continuous repaint), so vsync off
+            // costs nothing at idle. Tradeoff: possible tearing while
+            // scrolling or drag-resizing, instead of hangs.
+            vsync: false,
+            ..Default::default()
+        },
+        #[cfg(feature = "wgpu")]
+        wgpu_options: low_memory_wgpu_options(),
         #[cfg(feature = "wgpu")]
         renderer: eframe::Renderer::Wgpu,
         #[cfg(not(feature = "wgpu"))]
@@ -946,4 +974,41 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(SuzuApp::new(cc)))),
     )
+}
+
+/// Low-memory wgpu setup, kept as a fallback renderer experiment.
+/// The stock setup enumerated every backend (DX12 + Vulkan + GL),
+/// preferred a high-performance adapter and used performance memory
+/// hints, which measured 275 MB on the test laptop vs glow's 45 MB.
+/// Here: DX12 only on Windows, low-power adapter, memory-usage hints,
+/// downlevel limits, one queued frame. Whether that closes the gap is
+/// what the A/B build measures; glow remains the shipped renderer.
+#[cfg(feature = "wgpu")]
+fn low_memory_wgpu_options() -> eframe::WgpuConfiguration {
+    use eframe::egui_wgpu::{SurfaceConfig, WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu;
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.power_preference = wgpu::PowerPreference::LowPower;
+    setup.instance_descriptor.backends = if cfg!(windows) {
+        wgpu::Backends::DX12
+    } else {
+        wgpu::Backends::PRIMARY
+    };
+    setup.device_descriptor = std::sync::Arc::new(|_adapter| wgpu::DeviceDescriptor {
+        label: Some("suzu wgpu device"),
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: 8192,
+            ..wgpu::Limits::downlevel_defaults()
+        },
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..Default::default()
+    });
+    eframe::WgpuConfiguration {
+        surface: SurfaceConfig {
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: Some(1),
+        },
+        wgpu_setup: WgpuSetup::CreateNew(setup),
+        ..Default::default()
+    }
 }

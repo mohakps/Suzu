@@ -4,7 +4,7 @@ members = ["crates/suzu-core", "crates/suzu"]
 
 [workspace.package]
 edition = "2021"
-version = "0.1.0"
+version = "0.1.1"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
