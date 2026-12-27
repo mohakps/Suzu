@@ -16,7 +16,7 @@
   <Product Id="*"
            Name="Suzu"
            Language="1033"
-           Version="0.1.3"
+           Version="0.1.4"
            Manufacturer="mohakps"
            UpgradeCode="d141955b-6fa9-41f8-b413-c31c1b3915c1">
 

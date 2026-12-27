@@ -15,7 +15,7 @@ import xml.sax.saxutils as xu
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 EXE = REPO / "target/x86_64-pc-windows-msvc/release/suzu.exe"
-OUT = REPO / "Suzu-Setup-0.1.3-prototype.msi"
+OUT = REPO / "Suzu-Setup-0.1.4-prototype.msi"
 WORK = REPO / "installer/.msi-build"
 WIX311 = WORK / "wix311"
 
@@ -222,8 +222,10 @@ def main():
             tables[name].setdefault(key, row)
 
     # Sequences: keep wixl actions, add wizard dialogs.
+    # No PrepareDlg: it flashed as a blank black window before the
+    # wizard on the test laptop (recorded 2026-12-27). Costing for a
+    # one-file package is instant, so WelcomeDlg is the first window.
     dialog_seq = [
-        ("PrepareDlg", None, 390),
         ("WelcomeDlg", "NOT Installed OR PATCH", 1240),
         ("MaintenanceWelcomeDlg", "Installed AND NOT RESUME AND NOT Preselected AND NOT PATCH", 1250),
         ("ResumeDlg", "Installed AND (RESUME OR Preselected)", 1260),
@@ -237,7 +239,7 @@ def main():
         for row in export_rows(core, seq_name):
             rows[row[0]] = (row + [None, None])[:3]
         for action, cond, seq in dialog_seq:
-            if seq_name == "AdminUISequence" and action in ("WelcomeDlg", "MaintenanceWelcomeDlg", "ResumeDlg", "PrepareDlg"):
+            if seq_name == "AdminUISequence" and action in ("WelcomeDlg", "MaintenanceWelcomeDlg", "ResumeDlg"):
                 continue
             rows[action] = [action, cond, str(seq)]
         tables[seq_name] = {(r[0],): r for r in rows.values()}

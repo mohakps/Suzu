@@ -44,7 +44,7 @@ On Windows with WiX v3:
 
 ```sh
 candle -arch x64 -ext WixUIExtension -dSuzuExe=target\x86_64-pc-windows-msvc\release\suzu.exe installer\Suzu.wxs
-light -ext WixUIExtension -cultures:en-us Suzu.wixobj -o Suzu-Setup-0.1.3-prototype.msi
+light -ext WixUIExtension -cultures:en-us Suzu.wixobj -o Suzu-Setup-0.1.4-prototype.msi
 ```
 
 On Linux, `installer/build-msi.py` builds the same MSI with wixl plus

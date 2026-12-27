@@ -187,7 +187,7 @@ struct SuzuApp {
     search: String,
     notice: Option<&'static str>,
     // Frame instrumentation, shown only with SUZU_DEBUG=1.
-    renderer_label: &'static str,
+    renderer_label: String,
     debug_overlay: bool,
     frames: u64,
     last_frame_start: Instant,
@@ -196,7 +196,7 @@ struct SuzuApp {
 }
 
 impl SuzuApp {
-    fn new(cc: &eframe::CreationContext<'_>, renderer_label: &'static str) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, renderer_label: String) -> Self {
         let accent = system_accent();
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         let mut style = (*cc.egui_ctx.style_of(egui::Theme::Dark)).clone();
@@ -1026,11 +1026,11 @@ enum RendererChoice {
 }
 
 impl RendererChoice {
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            RendererChoice::Vulkan => "wgpu Vulkan",
-            RendererChoice::Dx12 => "wgpu DX12 Mailbox",
-            RendererChoice::Glow => "glow",
+            RendererChoice::Vulkan => format!("wgpu Vulkan {}", present_label()),
+            RendererChoice::Dx12 => format!("wgpu DX12 {}", present_label()),
+            RendererChoice::Glow => "glow".to_owned(),
         }
     }
 
@@ -1039,6 +1039,47 @@ impl RendererChoice {
             RendererChoice::Vulkan | RendererChoice::Dx12 => cfg!(feature = "wgpu"),
             RendererChoice::Glow => cfg!(feature = "glow"),
         }
+    }
+}
+
+/// Present mode, overridable for resize A/B testing without reinstall:
+/// SUZU_PRESENT=fifo|mailbox|immediate|auto. Default Mailbox: FIFO
+/// (AutoVsync) measured smooth but border-drag resize felt ~10 fps,
+/// because every WM_SIZE reconfigures the swapchain and FIFO queues
+/// behind vsync. Mailbox replaces queued frames instead of waiting,
+/// which is what made DX12 Mailbox resize smoothly. SUZU_FRAME_LATENCY
+/// (1 or 2, default 1) tunes queued frames.
+#[cfg(feature = "wgpu")]
+fn present_mode() -> eframe::wgpu::PresentMode {
+    use eframe::wgpu::PresentMode;
+    match std::env::var("SUZU_PRESENT").ok().as_deref() {
+        Some("fifo") => PresentMode::Fifo,
+        Some("immediate") => PresentMode::Immediate,
+        Some("auto") => PresentMode::AutoVsync,
+        _ => PresentMode::Mailbox,
+    }
+}
+
+#[cfg(not(feature = "wgpu"))]
+fn present_label() -> &'static str {
+    ""
+}
+
+#[cfg(feature = "wgpu")]
+fn present_label() -> &'static str {
+    use eframe::wgpu::PresentMode;
+    match present_mode() {
+        PresentMode::Fifo => "FIFO",
+        PresentMode::Immediate => "Immediate",
+        PresentMode::AutoVsync => "AutoVsync",
+        _ => "Mailbox",
+    }
+}
+
+fn frame_latency() -> u32 {
+    match std::env::var("SUZU_FRAME_LATENCY").ok().as_deref() {
+        Some("2") => 2,
+        _ => 1,
     }
 }
 
@@ -1149,18 +1190,19 @@ fn native_options(choice: RendererChoice) -> eframe::NativeOptions {
 
 /// The exact wgpu configuration of the smooth diagnostic variants:
 /// low-power adapter, memory-usage hints, downlevel limits with 8192
-/// max texture, one queued frame. Vulkan pairs with AutoVsync, DX12
-/// with Mailbox; those present modes are what measured smooth.
+/// max texture, one queued frame, Mailbox present by default
+/// (SUZU_PRESENT overrides; FIFO resize felt ~10 fps).
 #[cfg(feature = "wgpu")]
 fn wgpu_options(choice: RendererChoice) -> eframe::WgpuConfiguration {
     use eframe::egui_wgpu::{SurfaceConfig, WgpuSetup, WgpuSetupCreateNew};
     use eframe::wgpu;
-    let (backends, present_mode) = match choice {
-        RendererChoice::Dx12 => (wgpu::Backends::DX12, wgpu::PresentMode::Mailbox),
+    let backends = match choice {
+        RendererChoice::Dx12 => wgpu::Backends::DX12,
         // Vulkan on Windows; PRIMARY elsewhere so Linux dev builds work.
-        _ if cfg!(windows) => (wgpu::Backends::VULKAN, wgpu::PresentMode::AutoVsync),
-        _ => (wgpu::Backends::PRIMARY, wgpu::PresentMode::AutoVsync),
+        _ if cfg!(windows) => wgpu::Backends::VULKAN,
+        _ => wgpu::Backends::PRIMARY,
     };
+    let present_mode = present_mode();
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     setup.power_preference = wgpu::PowerPreference::LowPower;
     setup.instance_descriptor.backends = backends;
@@ -1176,27 +1218,81 @@ fn wgpu_options(choice: RendererChoice) -> eframe::WgpuConfiguration {
     eframe::WgpuConfiguration {
         surface: SurfaceConfig {
             present_mode,
-            desired_maximum_frame_latency: Some(1),
+            desired_maximum_frame_latency: Some(frame_latency()),
         },
         wgpu_setup: WgpuSetup::CreateNew(setup),
         ..Default::default()
     }
 }
 
+/// Append one line to %LOCALAPPDATA%\Suzu\startup.log (best effort).
+/// Records renderer attempts so launch flicker/fallback churn is
+/// diagnosable from the user's machine. Kept tiny: one line per
+/// attempt, truncated when it grows past 64 KiB.
+fn startup_log(message: &str) {
+    use std::io::Write;
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(base).join("Suzu");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("startup.log");
+    if std::fs::metadata(&path).map_or(false, |m| m.len() > 64 * 1024) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(
+            file,
+            "[{} ms] {message}",
+            PROCESS_START
+                .get_or_init(Instant::now)
+                .elapsed()
+                .as_millis()
+        );
+    }
+}
+
+static PROCESS_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 fn main() -> eframe::Result<()> {
+    let _ = PROCESS_START.set(Instant::now());
+    // Decide the renderer by probe BEFORE any window exists and commit
+    // to it. eframe already creates its window hidden until the first
+    // frame, so a single run_native shows exactly one window once.
+    // Fallback to the next candidate happens only if run_native fails
+    // during graphics setup, before a window ever became visible.
+    let candidates = candidates();
+    startup_log(&format!(
+        "suzu {} start, candidates: {}",
+        env!("CARGO_PKG_VERSION"),
+        candidates
+            .iter()
+            .map(|c| c.label())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
     let mut last_error = None;
-    for choice in candidates() {
+    for choice in candidates {
         let label = choice.label();
+        startup_log(&format!("trying {label}"));
         match eframe::run_native(
             "Suzu",
             native_options(choice),
-            Box::new(move |cc| Ok(Box::new(SuzuApp::new(cc, label)))),
+            Box::new(move |cc| Ok(Box::new(SuzuApp::new(cc, label.clone())))),
         ) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                startup_log("exited cleanly");
+                return Ok(());
+            }
             Err(error) => {
-                // Graphics setup failed before a window stuck; try the
-                // next candidate (Vulkan -> DX12 Mailbox -> glow).
-                eprintln!("suzu: {label} failed to start: {error}");
+                startup_log(&format!("{} failed to start: {error}", choice.label()));
+                eprintln!("suzu: {} failed to start: {error}", choice.label());
                 last_error = Some(error);
             }
         }
